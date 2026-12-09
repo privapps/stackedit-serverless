@@ -68,6 +68,22 @@ describe('Explorer.vue', () => {
     });
   });
 
+  it.each(['file', 'folder'])('should create a root %s after clicking empty explorer space', async (type) => {
+    const folder = await workspaceSvc.storeItem({ type: 'folder' });
+    const currentFile = await workspaceSvc.createFile({ parentId: folder.id }, true);
+    const wrapper = mount();
+    store.commit('file/setCurrentId', currentFile.id);
+    await wrapper.vm.$nextTick();
+    select(folder.id);
+
+    await wrapper.get('.explorer__tree').trigger('click');
+
+    expect(store.state.explorer.selectedId).toBeNull();
+    expect(store.getters['file/current'].id).toBe(currentFile.id);
+    await wrapper.get(`.side-title__button--new-${type}`).trigger('click');
+    expect(store.state.explorer.newChildNode.item).toMatchObject({ type, parentId: null });
+  });
+
   it('should not create new folders in the trash folder', async () => {
     const wrapper = mount();
     select('trash');

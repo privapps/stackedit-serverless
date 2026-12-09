@@ -24,7 +24,7 @@
         </button>
       </div>
     </div>
-    <div class="explorer__tree" :class="{'explorer__tree--new-item': !newChildNode.isNil}" v-if="!light" tabindex="0" @keydown.delete="deleteItem()">
+    <div class="explorer__tree" :class="{'explorer__tree--new-item': !newChildNode.isNil}" v-if="!light" tabindex="0" @click="clearSelection()" @keydown.delete="deleteItem()">
       <explorer-node :node="rootNode" :depth="0"></explorer-node>
     </div>
   </div>
@@ -60,6 +60,9 @@ export default {
     newItem: isFolder => explorerSvc.newItem(isFolder),
     deleteItem: () => explorerSvc.deleteItem(),
     exportWorkspace: () => backupSvc.exportWorkspace(),
+    clearSelection() {
+      store.commit('explorer/setSelectedId', null);
+    },
     editItem() {
       const node = this.selectedNode;
       if (!node.isTrash && !node.isTemp) {
