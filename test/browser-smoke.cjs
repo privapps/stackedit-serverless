@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { chromium } = require('playwright');
+const { chromium, firefox } = require('playwright');
 
 const distDirectory = path.resolve(__dirname, '../dist');
 const appPath = '/docs/app';
@@ -873,6 +873,91 @@ async function renameCurrentFile(page, name) {
   ), name, { timeout: 10_000 });
 }
 
+async function assertExplorerRootSelection(browser, appUrl) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(appUrl);
+    const editor = page.locator('.editor__inner');
+    await editor.waitFor({ state: 'visible' });
+    await dismissPrompts(page);
+    await ensureExplorerVisible(page);
+
+    const tree = page.locator('.explorer__tree');
+    const root = tree.locator(':scope > .explorer-node > .explorer-node__children');
+    const spacer = root.locator(':scope > .explorer-node:last-child > .explorer-node__item');
+    const selected = tree.locator('.explorer-node--selected > .explorer-node__item');
+    const row = (parent, name) => parent.locator(':scope > .explorer-node > .explorer-node__item')
+      .filter({ hasText: name });
+    const children = folderRow => folderRow.locator('..').locator(':scope > .explorer-node__children');
+
+    await createExplorerItem(page, 'Explorer parent', true);
+    await selected.filter({ hasText: 'Explorer parent' }).waitFor();
+    const parent = row(root, 'Explorer parent');
+    await createExplorerItem(page, 'Explorer nested', true);
+    const nested = row(children(parent), 'Explorer nested');
+    await nested.waitFor();
+    await createExplorerItem(page, 'Explorer note.md');
+    const note = row(children(nested), 'Explorer note.md');
+    await note.waitFor();
+    await createExplorerItem(page, 'Explorer sibling', true);
+    await row(children(nested), 'Explorer sibling').waitFor();
+
+    const { x, y, height } = await spacer.boundingBox();
+    const blankPoint = { x: x + 12, y: y + height + 8 };
+    assert.equal(await tree.evaluate((element, point) => (
+      document.elementFromPoint(point.x, point.y) === element
+    ), blankPoint), true, 'The point below the spacer is empty tree space');
+    await page.mouse.click(blankPoint.x, blankPoint.y);
+    await selected.waitFor({ state: 'detached', timeout: 3_000 });
+    assert.equal(await page.locator('.navigation-bar__title--input').inputValue(), 'Explorer note.md');
+    const draft = 'Explorer nested draft';
+    await editor.fill(draft);
+    await createExplorerItem(page, 'Explorer root folder', true);
+    await row(root, 'Explorer root folder').waitFor();
+
+    await spacer.click();
+    await selected.waitFor({ state: 'detached', timeout: 3_000 });
+    await createExplorerItem(page, 'Explorer root file.md');
+    const rootFile = row(root, 'Explorer root file.md');
+    await rootFile.waitFor();
+    await page.locator('.side-title__button--rename').click();
+    const rename = tree.locator('.explorer-node--selected > .explorer-node__item-editor input');
+    await rename.click();
+    await rename.fill('Explorer renamed.md');
+    await rename.press('Enter');
+
+    const renamed = row(root, 'Explorer renamed.md');
+    await renamed.dragTo(parent);
+    const moved = row(children(parent), 'Explorer renamed.md');
+    await moved.waitFor();
+    await moved.dragTo(spacer);
+    await renamed.waitFor();
+    await renamed.click();
+    await page.locator('.side-title__button--delete').click();
+    await renamed.waitFor({ state: 'detached' });
+    await row(root, /^Trash$/).click();
+    await row(children(row(root, /^Trash$/)), 'Explorer renamed.md').waitFor();
+
+    await note.click();
+    await page.waitForFunction(text => (
+      document.querySelector('.editor__inner')?.textContent.includes(text)
+    ), draft);
+    const marker = 'EXPLORER_PERSISTENCE_MARKER';
+    await editor.fill(marker);
+    await waitForStoredDocument(page, marker);
+    await page.reload();
+    await page.waitForFunction(text => (
+      document.querySelector('.editor__inner')?.textContent.includes(text)
+    ), marker);
+    await ensureExplorerVisible(page);
+    await note.waitFor();
+    await row(root, 'Explorer root folder').waitFor();
+  } finally {
+    await context.close();
+  }
+}
+
 async function openWorkspaceSearch(page) {
   await page.getByRole('button', { name: 'Search workspace', exact: true }).click();
   const panel = page.getByRole('dialog', { name: 'Search workspace', exact: true });
@@ -1528,6 +1613,17 @@ async function main() {
     assert.equal(new URL(manifest.scope, manifestUrl).href, appUrl);
 
     browser = await chromium.launch({ headless: true });
+    await assertExplorerRootSelection(browser, appUrl);
+    if (process.argv.includes('--explorer-only')) {
+      const firefoxBrowser = await firefox.launch({ headless: true });
+      try {
+        await assertExplorerRootSelection(firefoxBrowser, appUrl);
+      } finally {
+        await firefoxBrowser.close();
+      }
+      console.log('Explorer browser smoke passed in Chromium and Firefox.');
+      return;
+    }
     const landingPage = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     await landingPage.goto(`http://127.0.0.1:${port}/`);
     await landingPage.locator('.splash-screen__footer a').click();
@@ -3352,7 +3448,11 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { assertExplorerRootSelection };
